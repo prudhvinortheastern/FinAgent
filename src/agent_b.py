@@ -145,13 +145,13 @@ class ToolAgent:
         start = time.perf_counter()
         try:
             for turn in range(self.max_turns):
-                self.log(f"    step {turn + 1}: model is thinking...")
+                self.log(f"    step {turn + 1}: waiting for the model...")
                 response = self.client.chat(
                     model=self.model,
                     messages=messages,
                     tools=[as_ollama_tool(t) for t in self.tools],
-                    think=self.think,
                     options=self.options(),
+                    **({"think": True} if self.think else {}),
                 )
                 llm_calls += 1
                 done_reasons.append(response.get("done_reason"))

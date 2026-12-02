@@ -22,9 +22,12 @@ from pathlib import Path
 # ---------------------------------------------------------------------------
 # Settings: edit these
 # ---------------------------------------------------------------------------
-MODE = "smoke"          # "smoke" = 3 clean questions (~10-20 min)
-                        # "full"  = all 120 records (several hours; resumes if stopped)
-MODEL = "qwen3:4b"
+MODE = "smoke"          # "smoke" = 3 clean questions
+                        # "full"  = all 120 records (resumes if stopped)
+QUICK = False           # False = qwen3:4b with thinking: minutes per question, uses tools well
+                        # True  = llama3.2:3b, no thinking: seconds per question, but often
+                        #         skips the calculator; only for checking the pipeline runs
+MODEL = "llama3.2:3b" if QUICK else "qwen3:4b"
 OLLAMA_URL = "http://localhost:11434"
 # ---------------------------------------------------------------------------
 
@@ -103,14 +106,17 @@ def summarize(run_name):
 def main():
     os.chdir(REPO_ROOT)
     sys.path.insert(0, str(REPO_ROOT / "src"))
-    print(f"FinAgent System B | mode={MODE} | model={MODEL}\n")
+    print(f"FinAgent System B | mode={MODE} | model={MODEL} | quick={QUICK}\n")
     ensure_ollama()
     run_tests()
 
     print(f"\n=== Step 2: running System B ({MODE}) ===")
     print("Each question takes a few minutes on a laptop; steps print as they happen.")
     import run_system_b
-    args = RUNS[MODE] + ["--model", MODEL, "--ollama-url", OLLAMA_URL]
+    run_name = RUNS[MODE][RUNS[MODE].index("--run-name") + 1] + ("_quick" if QUICK else "")
+    args = [a for a in RUNS[MODE]]
+    args[args.index("--run-name") + 1] = run_name
+    args += ["--model", MODEL, "--ollama-url", OLLAMA_URL] + (["--no-think"] if QUICK else [])
     run_system_b.main(args)
 
     summarize(args[args.index("--run-name") + 1])
