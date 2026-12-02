@@ -4,10 +4,8 @@ Run from the repo root:  python src/test_agent_b.py
 """
 
 import json
-from types import SimpleNamespace as NS
 
 from agent_b import AgentB, parse_number
-from llm_backends import ClaudeBackend, OllamaBackend, OllamaClient
 from tools import CalculatorError, calculate, search_evidence
 
 
@@ -76,7 +74,7 @@ def test_agent_loop():
                              explanation="(139.19-100)/100")]),
     ]
     client = FakeClient(script)
-    row = AgentB(backend=OllamaBackend(client=client)).answer(RECORD)
+    row = AgentB(client=client).answer(RECORD)
 
     # The agent saw the (corrupted) retrieval evidence via the tool result.
     tool_msg = client.requests[1][-1]
@@ -85,7 +83,7 @@ def test_agent_loop():
     assert row["answer"] == 39.19 and abs(row["answer_normalized"] - 0.3919) < 1e-12
     assert row["num_searches"] == 1 and row["num_calculations"] == 1
     assert row["llm_calls"] == 3 and row["error"] is None
-    assert row["usage"]["input_tokens"] == 300
+    assert row["usage"]["prompt_tokens"] == 300
 
 
 def test_agent_nudge_and_fallback():
@@ -93,7 +91,7 @@ def test_agent_nudge_and_fallback():
         response("<think>hmm</think>I think it is 12.5%"),
         response("The answer is 12.5%"),
     ]
-    row = AgentB(backend=OllamaBackend(client=FakeClient(script))).answer(RECORD)
+    row = AgentB(client=FakeClient(script)).answer(RECORD)
     assert row["nudged"] and row["answer_source"] == "parsed_text"
     assert row["answer"] == 12.5 and row["is_percentage"] is True
 
@@ -106,7 +104,7 @@ def test_string_arguments_and_calculator_error():
                              explanation="x")]),
     ]
     client = FakeClient(script)
-    row = AgentB(backend=OllamaBackend(client=client)).answer(RECORD)
+    row = AgentB(client=client).answer(RECORD)
     assert client.requests[1][-1]["content"].startswith("Error:")
     assert row["tool_calls"][0]["is_error"] is True
     assert row["answer"] == 500 and row["is_percentage"] is False
@@ -118,71 +116,16 @@ def test_json_text_submission():
             '57.534369664839616%, rounded.",\n  "is_percentage": true\n}')
     script = [response(calls=[call("calculator", expression="12806 / 22258 * 100")]),
               response(text)]
-    row = AgentB(backend=OllamaBackend(client=FakeClient(script))).answer(RECORD)
+    row = AgentB(client=FakeClient(script)).answer(RECORD)
     assert row["answer"] == 57.53 and row["is_percentage"] is True
     assert row["answer_source"] == "text_json" and not row["nudged"]
     assert row["llm_calls"] == 2
 
 
 def test_ollama_down():
-    row = AgentB(backend=OllamaBackend(client=OllamaClient("http://localhost:1"))).answer(RECORD)
+    from agent_b import OllamaClient
+    row = AgentB(client=OllamaClient("http://localhost:1")).answer(RECORD)
     assert row["error"].startswith("Could not reach Ollama")
-
-
-# -- Claude backend, with a fake Anthropic client ----------------------------
-
-def claude_response(content, stop):
-    return NS(content=content, stop_reason=stop,
-              usage=NS(input_tokens=1000, output_tokens=200,
-                       cache_creation_input_tokens=0, cache_read_input_tokens=0))
-
-
-class FakeAnthropic:
-    def __init__(self, script):
-        self.script = list(script)
-        self.requests = []
-        self.messages = self
-
-    def create(self, **kwargs):
-        self.requests.append({**kwargs, "messages": list(kwargs["messages"])})
-        return self.script.pop(0)
-
-
-def test_claude_backend_loop():
-    tool = lambda i, name, **inp: NS(type="tool_use", id=i, name=name, input=inp)
-    script = [
-        claude_response([NS(type="thinking", thinking="", signature="x"),
-                         tool("t1", "search_financial_report", query="value 12/09 12/14")],
-                        "tool_use"),
-        claude_response([tool("t2", "calculator", expression="(139.19 - 100) / 100 * 100")],
-                        "tool_use"),
-        claude_response([tool("t3", "submit_answer", answer=39.19, is_percentage=True,
-                              explanation="x")], "tool_use"),
-    ]
-    client = FakeAnthropic(script)
-    backend = ClaudeBackend(model="claude-opus-5-5", client=client)
-    row = AgentB(backend=backend).answer(RECORD)
-
-    first = client.requests[0]
-    assert first["output_config"] == {"effort": "medium"}
-    assert {t["name"] for t in first["tools"]} == {"search_financial_report", "calculator",
-                                                  "submit_answer"}
-    assert all(t["strict"] and "input_schema" in t for t in first["tools"])
-    # Tool results go back as a user message of tool_result blocks matching the ids.
-    results_msg = client.requests[1]["messages"][-1]
-    assert results_msg["role"] == "user"
-    assert results_msg["content"][0]["tool_use_id"] == "t1"
-    assert "139.19" in results_msg["content"][0]["content"]
-    assert abs(row["answer_normalized"] - 0.3919) < 1e-12 and row["error"] is None
-    assert row["usage"]["input_tokens"] == 3000
-    assert row["cost_usd"] == round((3000 * 4 + 600 * 20) / 1e6, 6)
-
-
-def test_claude_refusal_is_an_error():
-    script = [claude_response([], "refusal")]
-    backend = ClaudeBackend(client=FakeAnthropic(script))
-    row = AgentB(backend=backend).answer(RECORD)
-    assert row["error"] == "refusal" and row["answer"] is None
 
 
 if __name__ == "__main__":
