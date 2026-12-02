@@ -10,31 +10,18 @@ questions, and how do unreliable tool outputs (and verification) change that?
 | `src/prepare_data.py`, `src/error_injection.py`, `src/generate_experiments.py` | FinQA question selection and error injection → `data/processed/experiment_data.json` |
 | `src/main.py` | **One-click entry point**: starts Ollama, runs tests, runs System B, prints a summary |
 | `src/tools.py` | Agent tools: evidence search, safe calculator, submit_answer |
-| `src/agent_b.py` | **System B**: retrieval + calculator agent loop |
-| `src/llm_backends.py` | Model backends: Claude (Anthropic API) and Ollama (local) |
+| `src/agent_b.py` | **System B**: retrieval + calculator agent loop (local LLM via Ollama) |
 | `src/run_system_b.py` | Runs System B over the experiment records and logs results |
 | `src/test_agent_b.py` | Offline tests for the tools and agent loop |
 
 ## Quick start (one click in VS Code)
 
-1. Create the environment once (Python 3.10+):
-   ```bash
-   python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-   ```
-2. Create a file named `.env` in the `FinAgent` folder with your key
-   (`.env` is in `.gitignore`, so it is never committed):
-   ```
-   ANTHROPIC_API_KEY=sk-ant-...
-   ```
-3. In VS Code, open the `FinAgent` folder, open `src/main.py`, and press **Run** (or F5).
+1. Install [Ollama](https://ollama.com) and download the model once: `ollama pull qwen3:4b`
+2. In VS Code, open the `FinAgent` folder, open `src/main.py`, and press **Run** (or F5).
 
-`main.py` checks the key, runs the tests, runs System B, and ends with a summary.
-Settings at the top of `main.py`:
-- `MODE = "full"` for all 120 records (re-running resumes where it stopped).
-- `BACKEND = "ollama"` to use a free local model instead of the API
-  (install [Ollama](https://ollama.com), then `ollama pull qwen3:4b`; much slower).
-- `CLAUDE_MODEL = "claude-haiku-5-5"` for a much cheaper (less capable) Claude model.
-  All three systems (A, B, C) must use the same model.
+`main.py` starts Ollama if needed, runs the tests, runs System B with every
+step printed live, and ends with a summary. Set `MODE = "full"` at the top of
+`main.py` for the full 120-record run.
 
 ## Running System B from the command line
 

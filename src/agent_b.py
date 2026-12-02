@@ -4,8 +4,8 @@ The agent sees only the question. It must call `search_financial_report` to
 get the evidence (which may contain injected errors), use `calculator` for
 arithmetic, and finish with `submit_answer`.
 
-The model is reached through a backend (see llm_backends.py): Claude via the
-Anthropic API, or a local model via Ollama.
+The LLM runs locally through Ollama (http://localhost:11434), so no API key
+or paid account is needed. Start the server with `ollama serve`.
 
 The loop is written by hand so the experiment controls exactly what every
 tool returns and logs every step. System C can subclass ToolAgent and add a
@@ -15,8 +15,9 @@ verification tool.
 import json
 import re
 import time
+import urllib.error
+import urllib.request
 
-from llm_backends import BackendError, OllamaBackend
 from tools import (
     CALCULATOR_TOOL,
     SEARCH_TOOL,
@@ -27,7 +28,12 @@ from tools import (
     search_evidence,
 )
 
+DEFAULT_MODEL = "qwen3:4b"
 DEFAULT_MAX_TURNS = 12
+DEFAULT_OLLAMA_URL = "http://localhost:11434"
+SEED = 42
+NUM_CTX = 16384       # context window passed to Ollama
+NUM_PREDICT = 8192    # max tokens generated per call (thinking included)
 
 SYSTEM_PROMPT_B = """You are a financial analyst answering a question about one company's annual financial report.
 
@@ -44,6 +50,37 @@ NUDGE = ("You have not submitted an answer yet. Call submit_answer now with "
          "your final numeric answer.")
 
 
+class OllamaError(RuntimeError):
+    pass
+
+
+class OllamaClient:
+    """Minimal client for Ollama's /api/chat endpoint (standard library only)."""
+
+    def __init__(self, base_url=DEFAULT_OLLAMA_URL, timeout=600):
+        self.base_url = base_url.rstrip("/")
+        self.timeout = timeout
+
+    def chat(self, **payload):
+        request = urllib.request.Request(
+            f"{self.base_url}/api/chat",
+            data=json.dumps({**payload, "stream": False}).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as resp:
+                return json.loads(resp.read())
+        except urllib.error.HTTPError as e:
+            raise OllamaError(f"HTTP {e.code}: {e.read().decode()[:300]}") from None
+        except (urllib.error.URLError, TimeoutError) as e:
+            raise OllamaError(f"Could not reach Ollama at {self.base_url} "
+                              f"(is `ollama serve` running?): {e}") from None
+
+
+def as_ollama_tool(tool):
+    return {"type": "function", "function": tool}
+
+
 class ToolAgent:
     """Generic agent loop. Subclasses define the tools and the system prompt."""
 
@@ -51,17 +88,27 @@ class ToolAgent:
     system_prompt = SYSTEM_PROMPT_B
     tools = [SEARCH_TOOL, CALCULATOR_TOOL, SUBMIT_TOOL]
 
-    def __init__(self, backend=None, max_turns=DEFAULT_MAX_TURNS, top_k=5, log=None):
-        self.backend = backend or OllamaBackend()
+    def __init__(self, client=None, model=DEFAULT_MODEL, think=True,
+                 max_turns=DEFAULT_MAX_TURNS, top_k=5, log=None):
+        self.client = client or OllamaClient()
+        self.model = model
+        self.think = think
         self.max_turns = max_turns
         self.top_k = top_k
         self.log = log or (lambda message: None)   # e.g. log=print for live progress
 
     # -- settings, saved with every run for reproducibility -----------------
+    def options(self):
+        return {"temperature": 0, "seed": SEED,
+                "num_ctx": NUM_CTX, "num_predict": NUM_PREDICT}
+
     def config(self):
         return {
             "system": self.system_name,
-            **self.backend.config(),
+            "backend": "ollama",
+            "model": self.model,
+            "think": self.think,
+            "options": self.options(),
             "max_turns": self.max_turns,
             "retrieval_top_k": self.top_k,
             "system_prompt": self.system_prompt,
@@ -84,10 +131,11 @@ class ToolAgent:
     # -- main loop -----------------------------------------------------------
     def answer(self, record):
         """Run the agent on one experiment record and return a log dict."""
-        conv = self.backend.start(self.system_prompt, record["question"])
-        usage = {}
+        messages = [{"role": "system", "content": self.system_prompt},
+                    {"role": "user", "content": record["question"]}]
+        usage = {"prompt_tokens": 0, "output_tokens": 0}
         tool_calls = []
-        stops = []
+        done_reasons = []
         submitted = None
         nudged = False
         error = None
@@ -98,22 +146,35 @@ class ToolAgent:
         try:
             for turn in range(self.max_turns):
                 self.log(f"    step {turn + 1}: waiting for the model...")
-                step = self.backend.step(conv, self.tools)
+                response = self.client.chat(
+                    model=self.model,
+                    messages=messages,
+                    tools=[as_ollama_tool(t) for t in self.tools],
+                    options=self.options(),
+                    **({"think": True} if self.think else {}),
+                )
                 llm_calls += 1
-                stops.append(step.stop)
-                for key, value in step.usage.items():
-                    usage[key] = usage.get(key, 0) + value
-                if step.text:
-                    final_text = step.text
+                done_reasons.append(response.get("done_reason"))
+                usage["prompt_tokens"] += response.get("prompt_eval_count", 0) or 0
+                usage["output_tokens"] += response.get("eval_count", 0) or 0
 
-                if step.stop in ("length", "refusal"):
-                    error = "max_tokens" if step.stop == "length" else "refusal"
+                message = response.get("message", {})
+                text = strip_think(message.get("content") or "")
+                calls = message.get("tool_calls") or []
+                if text:
+                    final_text = text
+                # Send back content and tool calls, not the model's thinking.
+                messages.append({"role": "assistant", "content": text,
+                                 **({"tool_calls": calls} if calls else {})})
+
+                if response.get("done_reason") == "length":
+                    error = "max_tokens"
                     break
 
-                if not step.calls:
+                if not calls:
                     # Small local models often write submit_answer's arguments
                     # as JSON text instead of a tool call: accept that.
-                    text_submission = extract_json_answer(step.text)
+                    text_submission = extract_json_answer(text)
                     if text_submission is not None:
                         submitted = text_submission
                         tool_calls.append({"name": "submit_answer", "input": submitted,
@@ -124,27 +185,27 @@ class ToolAgent:
                     if nudged:
                         break
                     nudged = True
-                    self.backend.add_user(conv, NUDGE)
+                    messages.append({"role": "user", "content": NUDGE})
                     continue
 
-                results = []
-                for call in step.calls:
-                    if call.name == "submit_answer":
-                        submitted = call.args
-                        tool_calls.append({"name": call.name, "input": call.args})
-                        self.log(f"    submit_answer -> {call.args.get('answer')}")
+                for call in calls:
+                    fn = call.get("function", {})
+                    name, args = fn.get("name", ""), parse_args(fn.get("arguments"))
+                    if name == "submit_answer":
+                        submitted = args
+                        tool_calls.append({"name": name, "input": args})
+                        self.log(f"    submit_answer -> {args.get('answer')}")
                         continue
-                    output, is_error = self.execute_tool(call.name, call.args, record)
-                    tool_calls.append({"name": call.name, "input": call.args,
+                    output, is_error = self.execute_tool(name, args, record)
+                    tool_calls.append({"name": name, "input": args,
                                        "output": output, "is_error": is_error})
-                    self.log(f"    {call.name}({json.dumps(call.args)}) -> {output[:120]!r}")
-                    results.append((call, output, is_error))
+                    self.log(f"    {name}({json.dumps(args)}) -> {output[:120]!r}")
+                    messages.append({"role": "tool", "tool_name": name, "content": output})
                 if submitted is not None:
                     break
-                self.backend.add_tool_results(conv, results)
             else:
                 error = "max_turns"
-        except BackendError as e:
+        except OllamaError as e:
             error = str(e)
         latency = time.perf_counter() - start
 
@@ -183,13 +244,11 @@ class ToolAgent:
             "num_calculations": sum(1 for c in tool_calls if c["name"] == "calculator"),
             "llm_calls": llm_calls,
             "nudged": nudged,
-            "stop_reasons": stops,
+            "done_reasons": done_reasons,
             "usage": usage,
-            "cost_usd": self.backend.cost(usage),
             "latency_s": round(latency, 3),
             "error": error,
-            "backend": self.backend.name,
-            "model": self.backend.model,
+            "model": self.model,
         }
 
 
@@ -198,10 +257,18 @@ class AgentB(ToolAgent):
 
 
 # ---------------------------------------------------------------------------
-# Helpers for loosely-typed model output
+# Helpers for loosely-typed local-model output
 # ---------------------------------------------------------------------------
 
+_THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
 _NUM = re.compile(r"-?\$?\d[\d,]*(?:\.\d+)?")
+
+
+def strip_think(text):
+    text = _THINK.sub("", text)
+    if "</think>" in text:          # opening tag missing
+        text = text.split("</think>", 1)[1]
+    return text.strip()
 
 
 def extract_json_answer(text):
@@ -221,6 +288,16 @@ def extract_json_answer(text):
             if "answer" in value:
                 return value
     return None
+
+
+def parse_args(arguments):
+    if isinstance(arguments, dict):
+        return arguments
+    try:
+        value = json.loads(arguments or "{}")
+        return value if isinstance(value, dict) else {}
+    except (TypeError, ValueError):
+        return {}
 
 
 def to_float(value):
