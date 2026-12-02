@@ -89,12 +89,13 @@ class ToolAgent:
     tools = [SEARCH_TOOL, CALCULATOR_TOOL, SUBMIT_TOOL]
 
     def __init__(self, client=None, model=DEFAULT_MODEL, think=True,
-                 max_turns=DEFAULT_MAX_TURNS, top_k=5):
+                 max_turns=DEFAULT_MAX_TURNS, top_k=5, log=None):
         self.client = client or OllamaClient()
         self.model = model
         self.think = think
         self.max_turns = max_turns
         self.top_k = top_k
+        self.log = log or (lambda message: None)   # e.g. log=print for live progress
 
     # -- settings, saved with every run for reproducibility -----------------
     def options(self):
@@ -143,7 +144,8 @@ class ToolAgent:
 
         start = time.perf_counter()
         try:
-            for _ in range(self.max_turns):
+            for turn in range(self.max_turns):
+                self.log(f"    step {turn + 1}: model is thinking...")
                 response = self.client.chat(
                     model=self.model,
                     messages=messages,
@@ -177,6 +179,7 @@ class ToolAgent:
                         submitted = text_submission
                         tool_calls.append({"name": "submit_answer", "input": submitted,
                                            "via": "text_json"})
+                        self.log(f"    submit_answer -> {submitted.get('answer')}")
                         break
                     # Ended without submitting: nudge once, then give up.
                     if nudged:
@@ -191,10 +194,12 @@ class ToolAgent:
                     if name == "submit_answer":
                         submitted = args
                         tool_calls.append({"name": name, "input": args})
+                        self.log(f"    submit_answer -> {args.get('answer')}")
                         continue
                     output, is_error = self.execute_tool(name, args, record)
                     tool_calls.append({"name": name, "input": args,
                                        "output": output, "is_error": is_error})
+                    self.log(f"    {name}({json.dumps(args)}) -> {output[:120]!r}")
                     messages.append({"role": "tool", "tool_name": name, "content": output})
                 if submitted is not None:
                     break
