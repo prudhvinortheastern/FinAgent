@@ -10,18 +10,29 @@ questions, and how do unreliable tool outputs (and verification) change that?
 | `src/prepare_data.py`, `src/error_injection.py`, `src/generate_experiments.py` | FinQA question selection and error injection → `data/processed/experiment_data.json` |
 | `src/main.py` | **One-click entry point**: starts Ollama, runs tests, runs System B, prints a summary |
 | `src/tools.py` | Agent tools: evidence search, safe calculator, submit_answer |
-| `src/agent_b.py` | **System B**: retrieval + calculator agent loop (local LLM via Ollama) |
+| `src/agent_b.py` | **System B**: retrieval + calculator agent loop |
+| `src/llm_backends.py` | Model backends: Gemini (AI Studio free tier) and Ollama (local) |
 | `src/run_system_b.py` | Runs System B over the experiment records and logs results |
 | `src/test_agent_b.py` | Offline tests for the tools and agent loop |
 
 ## Quick start (one click in VS Code)
 
-1. Install [Ollama](https://ollama.com) and download the model once: `ollama pull qwen3:4b`
-2. In VS Code, open the `FinAgent` folder, open `src/main.py`, and press **Run** (or F5).
+1. Get a free Gemini API key at [aistudio.google.com](https://aistudio.google.com)
+   (sign in with a Google account → **Get API key** → **Create API key**; no credit card).
+2. Create a file named `.env` in the `FinAgent` folder (it is in `.gitignore`, so it is never committed):
+   ```
+   GEMINI_API_KEY=your-key-here
+   ```
+3. In VS Code, open the `FinAgent` folder, open `src/main.py`, and press **Run** (or F5).
 
-`main.py` starts Ollama if needed, runs the tests, runs System B with every
-step printed live, and ends with a summary. Set `MODE = "full"` at the top of
-`main.py` for the full 120-record run.
+`main.py` checks the key and the model, runs the tests, runs System B, and prints a summary.
+Settings at the top of `main.py`:
+- `MODE = "full"` for all 120 records (re-running resumes where it stopped).
+- `GEMINI_MODEL`: if your key can't use the default, `main.py` lists the models it can use.
+- `BACKEND = "ollama"` for a free local model with no key at all
+  (install [Ollama](https://ollama.com), then `ollama pull qwen3:4b`; much slower).
+
+All three systems (A, B, C) must use the same model.
 
 ## Running System B from the command line
 

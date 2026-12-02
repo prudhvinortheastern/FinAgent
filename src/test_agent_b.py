@@ -6,6 +6,8 @@ Run from the repo root:  python src/test_agent_b.py
 import json
 
 from agent_b import AgentB, parse_number
+import llm_backends
+from llm_backends import GeminiBackend, OllamaBackend, OllamaClient
 from tools import CalculatorError, calculate, search_evidence
 
 
@@ -74,7 +76,7 @@ def test_agent_loop():
                              explanation="(139.19-100)/100")]),
     ]
     client = FakeClient(script)
-    row = AgentB(client=client).answer(RECORD)
+    row = AgentB(backend=OllamaBackend(client=client)).answer(RECORD)
 
     # The agent saw the (corrupted) retrieval evidence via the tool result.
     tool_msg = client.requests[1][-1]
@@ -83,7 +85,7 @@ def test_agent_loop():
     assert row["answer"] == 39.19 and abs(row["answer_normalized"] - 0.3919) < 1e-12
     assert row["num_searches"] == 1 and row["num_calculations"] == 1
     assert row["llm_calls"] == 3 and row["error"] is None
-    assert row["usage"]["prompt_tokens"] == 300
+    assert row["usage"]["input_tokens"] == 300
 
 
 def test_agent_nudge_and_fallback():
@@ -91,7 +93,7 @@ def test_agent_nudge_and_fallback():
         response("<think>hmm</think>I think it is 12.5%"),
         response("The answer is 12.5%"),
     ]
-    row = AgentB(client=FakeClient(script)).answer(RECORD)
+    row = AgentB(backend=OllamaBackend(client=FakeClient(script))).answer(RECORD)
     assert row["nudged"] and row["answer_source"] == "parsed_text"
     assert row["answer"] == 12.5 and row["is_percentage"] is True
 
@@ -104,7 +106,7 @@ def test_string_arguments_and_calculator_error():
                              explanation="x")]),
     ]
     client = FakeClient(script)
-    row = AgentB(client=client).answer(RECORD)
+    row = AgentB(backend=OllamaBackend(client=client)).answer(RECORD)
     assert client.requests[1][-1]["content"].startswith("Error:")
     assert row["tool_calls"][0]["is_error"] is True
     assert row["answer"] == 500 and row["is_percentage"] is False
@@ -116,16 +118,112 @@ def test_json_text_submission():
             '57.534369664839616%, rounded.",\n  "is_percentage": true\n}')
     script = [response(calls=[call("calculator", expression="12806 / 22258 * 100")]),
               response(text)]
-    row = AgentB(client=FakeClient(script)).answer(RECORD)
+    row = AgentB(backend=OllamaBackend(client=FakeClient(script))).answer(RECORD)
     assert row["answer"] == 57.53 and row["is_percentage"] is True
     assert row["answer_source"] == "text_json" and not row["nudged"]
     assert row["llm_calls"] == 2
 
 
 def test_ollama_down():
-    from agent_b import OllamaClient
-    row = AgentB(client=OllamaClient("http://localhost:1")).answer(RECORD)
+    row = AgentB(backend=OllamaBackend(client=OllamaClient("http://localhost:1"))).answer(RECORD)
     assert row["error"].startswith("Could not reach Ollama")
+
+
+# -- Gemini backend, with a fake HTTP layer ----------------------------------
+
+def gemini_response(calls=None, content=None, finish="stop"):
+    message = {"role": "assistant", "content": content}
+    if calls:
+        message["tool_calls"] = calls
+    return {"choices": [{"message": message, "finish_reason": finish}],
+            "usage": {"prompt_tokens": 500, "completion_tokens": 50}}
+
+
+def gemini_call(i, name, signature=None, **args):
+    call = {"id": i, "type": "function",
+            "function": {"name": name, "arguments": json.dumps(args)}}
+    if signature:
+        call["extra_content"] = {"google": {"thought_signature": signature}}
+    return call
+
+
+class FakeGemini(GeminiBackend):
+    def __init__(self, script):
+        super().__init__(api_key="test", model="gemini-test", min_interval=0)
+        self.script = list(script)
+        self.payloads = []
+
+    def request(self, method, path, payload=None):
+        self.payloads.append(json.loads(json.dumps(payload)))
+        return self.script.pop(0)
+
+
+def test_gemini_backend_loop():
+    backend = FakeGemini([
+        gemini_response([gemini_call("c1", "search_financial_report", signature="SIG1",
+                                     query="value 12/09 12/14")], finish="tool_calls"),
+        gemini_response([gemini_call("c2", "calculator", expression="(139.19 - 100)")],
+                        finish="tool_calls"),
+        gemini_response([gemini_call("c3", "submit_answer", answer=39.19,
+                                     is_percentage=True, explanation="x")]),
+    ])
+    row = AgentB(backend=backend).answer(RECORD)
+
+    second = backend.payloads[1]
+    assert second["temperature"] == 0 and second["tools"][0]["type"] == "function"
+    assistant, tool_msg = second["messages"][-2], second["messages"][-1]
+    # The thought signature goes back exactly as received.
+    assert assistant["tool_calls"][0]["extra_content"]["google"]["thought_signature"] == "SIG1"
+    assert tool_msg == {"role": "tool", "tool_call_id": "c1",
+                        "content": tool_msg["content"]} and "139.19" in tool_msg["content"]
+    assert abs(row["answer_normalized"] - 0.3919) < 1e-12 and row["error"] is None
+    assert row["usage"] == {"input_tokens": 1500, "output_tokens": 150}
+    assert row["backend"] == "gemini"
+
+
+def test_gemini_retries_rate_limit():
+    import io
+    import urllib.error
+
+    attempts = []
+
+    class Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def fake_urlopen(req, timeout=None):
+        attempts.append(req.full_url)
+        if len(attempts) == 1:
+            raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests",
+                                         {"Retry-After": "0.01"}, io.BytesIO(b"slow down"))
+        return Resp(json.dumps({"data": [{"id": "models/gemini-test"}]}).encode())
+
+    original = llm_backends.urllib.request.urlopen
+    llm_backends.urllib.request.urlopen = fake_urlopen
+    try:
+        models = GeminiBackend(api_key="k", model="gemini-test", min_interval=0).list_models()
+    finally:
+        llm_backends.urllib.request.urlopen = original
+    assert models == ["gemini-test"] and len(attempts) == 2
+
+
+def test_gemini_bad_key_message():
+    import io
+    import urllib.error
+
+    def fake_urlopen(req, timeout=None):
+        raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, io.BytesIO(b"bad"))
+
+    original = llm_backends.urllib.request.urlopen
+    llm_backends.urllib.request.urlopen = fake_urlopen
+    try:
+        row = AgentB(backend=GeminiBackend(api_key="bad", model="m", min_interval=0)).answer(RECORD)
+    finally:
+        llm_backends.urllib.request.urlopen = original
+    assert "401" in row["error"] and "GEMINI_API_KEY" in row["error"]
 
 
 if __name__ == "__main__":
