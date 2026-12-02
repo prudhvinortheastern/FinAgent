@@ -1,0 +1,31 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "System B: offline tests",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/src/test_agent_b.py",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "System B: smoke test (3 clean questions)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/src/run_system_b.py",
+      "args": ["--severity", "clean", "--limit", "3", "--run-name", "smoke_b"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "System B: full pilot run (120 records)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/src/run_system_b.py",
+      "args": ["--run-name", "pilot_b"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal"
+    }
+  ]
+}

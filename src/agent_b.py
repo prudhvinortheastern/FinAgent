@@ -170,6 +170,14 @@ class ToolAgent:
                     break
 
                 if not calls:
+                    # Small local models often write submit_answer's arguments
+                    # as JSON text instead of a tool call: accept that.
+                    text_submission = extract_json_answer(text)
+                    if text_submission is not None:
+                        submitted = text_submission
+                        tool_calls.append({"name": "submit_answer", "input": submitted,
+                                           "via": "text_json"})
+                        break
                     # Ended without submitting: nudge once, then give up.
                     if nudged:
                         break
@@ -200,7 +208,7 @@ class ToolAgent:
         if submitted is not None:
             answer = to_float(submitted.get("answer"))
             is_pct = to_bool(submitted.get("is_percentage"))
-            source = "submit_answer"
+            source = tool_calls[-1].get("via", "submit_answer")
         if answer is None:
             answer = parse_number(final_text)
             if answer is not None:
@@ -256,6 +264,25 @@ def strip_think(text):
     if "</think>" in text:          # opening tag missing
         text = text.split("</think>", 1)[1]
     return text.strip()
+
+
+def extract_json_answer(text):
+    """Return a dict with an "answer" key if `text` contains one as JSON."""
+    if not text or "{" not in text:
+        return None
+    candidates = [text[text.find("{"): text.rfind("}") + 1]]
+    candidates += re.findall(r"\{[^{}]*\}", text)
+    for candidate in candidates:
+        try:
+            value = json.loads(candidate)
+        except ValueError:
+            continue
+        if isinstance(value, dict):
+            if isinstance(value.get("arguments"), dict):   # {"name":..., "arguments": {...}}
+                value = value["arguments"]
+            if "answer" in value:
+                return value
+    return None
 
 
 def parse_args(arguments):

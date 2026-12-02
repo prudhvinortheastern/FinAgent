@@ -110,6 +110,18 @@ def test_string_arguments_and_calculator_error():
     assert row["answer"] == 500 and row["is_percentage"] is False
 
 
+def test_json_text_submission():
+    # Real qwen3:4b behaviour: writes submit_answer's arguments as text.
+    text = ('{\n  "answer": 57.53,\n  "explanation": "(12806 / 22258) * 100 = '
+            '57.534369664839616%, rounded.",\n  "is_percentage": true\n}')
+    script = [response(calls=[call("calculator", expression="12806 / 22258 * 100")]),
+              response(text)]
+    row = AgentB(client=FakeClient(script)).answer(RECORD)
+    assert row["answer"] == 57.53 and row["is_percentage"] is True
+    assert row["answer_source"] == "text_json" and not row["nudged"]
+    assert row["llm_calls"] == 2
+
+
 def test_ollama_down():
     from agent_b import OllamaClient
     row = AgentB(client=OllamaClient("http://localhost:1")).answer(RECORD)
