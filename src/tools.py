@@ -123,7 +123,11 @@ def search_evidence(evidence, query, top_k=5):
     hits = scored[:top_k]
     if not hits:
         return "No passages found."
-    return "\n\n".join(f"[{sid}] {text}" for _, _, sid, text in hits)
+    result = "\n\n".join(f"[{sid}] {text}" for _, _, sid, text in hits)
+    if len(hits) == len(scored):
+        result += ("\n\n(These are all the passages available for this question; "
+                   "searching again will return the same passages.)")
+    return result
 
 
 # ---------------------------------------------------------------------------

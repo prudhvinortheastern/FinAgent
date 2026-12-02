@@ -28,7 +28,7 @@ MODE = "smoke"          # "smoke" = 3 clean questions
                         # "full"  = all 120 records (resumes if stopped)
 BACKEND = "gemini"      # "gemini" = Google AI Studio free tier: fast, needs GEMINI_API_KEY in .env
                         # "ollama" = free local model, no key: minutes per question
-GEMINI_MODEL = "gemini-2.5-flash"
+GEMINI_MODEL = "gemini-3.5-flash-lite"
 GEMINI_MIN_INTERVAL = 4.0          # seconds between requests, to stay under free-tier limits
 OLLAMA_MODEL = "qwen3:4b"
 OLLAMA_URL = "http://localhost:11434"
@@ -102,9 +102,15 @@ def run_tests():
 
 
 def matches(answer, gold):
-    """Rough check only (within 1%). Official scoring is in the scoring code."""
+    """Rough check only (within 1%). Official scoring is in the scoring code.
+
+    FinQA stores most percentages as fractions (0.34) but some in percent
+    units (16.94), so a match on either scale counts here.
+    """
     if answer is None or gold is None:
         return False
+    if any(abs(answer * scale - gold) <= max(0.01 * abs(gold), 1e-4) for scale in (100, 0.01)):
+        return True
     return abs(answer - gold) <= max(0.01 * abs(gold), 1e-4)
 
 

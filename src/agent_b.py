@@ -33,6 +33,8 @@ SYSTEM_PROMPT_B = """You are a financial analyst answering a question about one 
 
 You do not have the report in front of you. Use the search_financial_report tool to retrieve the passages and table rows you need. Base your answer only on figures that come from the retrieved evidence.
 
+The report excerpts are short, and table rows are written as sentences (for example "the total of 2002 is $ 22258 ;" means the 2002 column of the total row is 22258). One search usually returns everything available, so work with what it returns rather than searching repeatedly with different words.
+
 Use the calculator tool for every arithmetic step instead of computing in your head. Keep full precision in intermediate steps.
 
 When you have the result, call submit_answer exactly once:
