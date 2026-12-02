@@ -1,6 +1,8 @@
 """Run System B over the experiment records and save one JSON line per record.
 
-Needs a local Ollama server (`ollama serve`) with the model pulled; no API key.
+Backends:
+    --backend claude   Anthropic API; needs ANTHROPIC_API_KEY (put it in .env, which git ignores)
+    --backend ollama   local model; needs `ollama serve` and the model pulled; no key
 
 Examples (from the repo root):
     python src/run_system_b.py --severity clean --limit 3        # smoke test
@@ -14,13 +16,30 @@ Output:
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 
-from agent_b import DEFAULT_MAX_TURNS, DEFAULT_MODEL, DEFAULT_OLLAMA_URL, AgentB, OllamaClient
+from agent_b import DEFAULT_MAX_TURNS, AgentB
+from llm_backends import DEFAULT_OLLAMA_URL, ClaudeBackend, OllamaBackend
+
+DEFAULT_MODELS = {"claude": "claude-opus-5-5", "ollama": "qwen3:4b"}
+
+
+def load_dotenv(path=".env"):
+    """Load KEY=value lines from .env without overriding variables already set."""
+    p = Path(path)
+    if not p.exists():
+        return
+    for line in p.read_text().splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            key, value = line.split("=", 1)
+            key = key.strip().removeprefix("export ").strip()
+            os.environ.setdefault(key, value.strip().strip("'\""))
 
 
 def git_commit():
@@ -35,19 +54,26 @@ def main(argv=None):
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--data", default="data/processed/experiment_data.json")
     parser.add_argument("--run-name", default="system_b")
-    parser.add_argument("--model", default=DEFAULT_MODEL)
+    parser.add_argument("--backend", choices=["claude", "ollama"], default="claude")
+    parser.add_argument("--model", help="Default: claude-opus-5-5 (claude) or qwen3:4b (ollama)")
+    parser.add_argument("--effort", default="medium",
+                        choices=["low", "medium", "high", "xhigh", "max"],
+                        help="Claude only: how hard the model thinks")
     parser.add_argument("--no-think", action="store_true",
-                        help="Disable the model's thinking mode (faster, usually less accurate)")
+                        help="Ollama only: disable thinking (faster, usually less accurate)")
     parser.add_argument("--ollama-url", default=DEFAULT_OLLAMA_URL)
     parser.add_argument("--max-turns", type=int, default=DEFAULT_MAX_TURNS)
     parser.add_argument("--severity", nargs="*", help="Only these severities")
     parser.add_argument("--ids", nargs="*", help="Only these question ids")
     parser.add_argument("--limit", type=int, help="Max records to run")
-    parser.add_argument("--workers", type=int, default=1,
-                        help="Parallel questions (keep 1 unless OLLAMA_NUM_PARALLEL is raised)")
+    parser.add_argument("--workers", type=int,
+                        help="Parallel questions. Default: 4 for claude, 1 for ollama")
     parser.add_argument("--quiet", action="store_true",
                         help="Only print one line per finished question")
     args = parser.parse_args(argv)
+    model = args.model or DEFAULT_MODELS[args.backend]
+    workers = args.workers or (4 if args.backend == "claude" else 1)
+    quiet = args.quiet or workers > 1     # step-by-step lines would interleave
 
     records = json.loads(Path(args.data).read_text())
     if args.severity:
@@ -73,9 +99,19 @@ def main(argv=None):
     if args.limit:
         todo = todo[: args.limit]
 
-    agent = AgentB(client=OllamaClient(args.ollama_url), model=args.model,
-                   think=not args.no_think, max_turns=args.max_turns,
-                   log=None if args.quiet else (lambda m: print(m, flush=True)))
+    if args.backend == "claude":
+        load_dotenv()
+        if not (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")):
+            sys.exit("No Anthropic API key found.\n"
+                     "Create a file named .env in the FinAgent folder containing:\n"
+                     "    ANTHROPIC_API_KEY=sk-ant-...\n"
+                     "(.env is in .gitignore, so it will not be committed.)")
+        backend = ClaudeBackend(model=model, effort=args.effort)
+    else:
+        backend = OllamaBackend(model=model, think=not args.no_think, base_url=args.ollama_url)
+
+    agent = AgentB(backend=backend, max_turns=args.max_turns,
+                   log=None if quiet else (lambda m: print(m, flush=True)))
 
     config = agent.config() | {
         "data": args.data,
@@ -86,9 +122,10 @@ def main(argv=None):
 
     print(f"{len(done)} already done, running {len(todo)} -> {out_file}")
 
-    with ThreadPoolExecutor(max_workers=args.workers) as pool, out_file.open("a") as f:
+    total_cost = 0.0
+    with ThreadPoolExecutor(max_workers=workers) as pool, out_file.open("a") as f:
         def run_one(position, record):
-            if not args.quiet:
+            if not quiet:
                 print(f"\n[{position}/{len(todo)}] {record['id']} ({record['severity']}): "
                       f"{record['question']}", flush=True)
             return agent.answer(record)
@@ -99,8 +136,11 @@ def main(argv=None):
             f.write(json.dumps(row) + "\n")
             f.flush()
             status = row["error"] or f"answer={row['answer_normalized']} gold={row['gold_numeric_answer']}"
+            total_cost += row["cost_usd"] or 0
             print(f"  done {i}/{len(todo)}: {row['id']} ({row['severity']}): {status} "
-                  f"| tools={row['num_tool_calls']} {row['latency_s']}s", flush=True)
+                  f"| tools={row['num_tool_calls']} {row['latency_s']}s "
+                  f"${row['cost_usd'] or 0:.4f}", flush=True)
+    print(f"\nEstimated API cost for this run: ${total_cost:.4f}")
 
 
 if __name__ == "__main__":
