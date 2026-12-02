@@ -30,7 +30,7 @@ def git_commit():
         return None
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--data", default="data/processed/experiment_data.json")
@@ -45,7 +45,9 @@ def main():
     parser.add_argument("--limit", type=int, help="Max records to run")
     parser.add_argument("--workers", type=int, default=1,
                         help="Parallel questions (keep 1 unless OLLAMA_NUM_PARALLEL is raised)")
-    args = parser.parse_args()
+    parser.add_argument("--quiet", action="store_true",
+                        help="Only print one line per finished question")
+    args = parser.parse_args(argv)
 
     records = json.loads(Path(args.data).read_text())
     if args.severity:
@@ -72,7 +74,8 @@ def main():
         todo = todo[: args.limit]
 
     agent = AgentB(client=OllamaClient(args.ollama_url), model=args.model,
-                   think=not args.no_think, max_turns=args.max_turns)
+                   think=not args.no_think, max_turns=args.max_turns,
+                   log=None if args.quiet else (lambda m: print(m, flush=True)))
 
     config = agent.config() | {
         "data": args.data,
@@ -84,13 +87,19 @@ def main():
     print(f"{len(done)} already done, running {len(todo)} -> {out_file}")
 
     with ThreadPoolExecutor(max_workers=args.workers) as pool, out_file.open("a") as f:
-        futures = [pool.submit(agent.answer, r) for r in todo]
+        def run_one(position, record):
+            if not args.quiet:
+                print(f"\n[{position}/{len(todo)}] {record['id']} ({record['severity']}): "
+                      f"{record['question']}", flush=True)
+            return agent.answer(record)
+
+        futures = [pool.submit(run_one, i, r) for i, r in enumerate(todo, 1)]
         for i, future in enumerate(as_completed(futures), 1):
             row = future.result()
             f.write(json.dumps(row) + "\n")
             f.flush()
             status = row["error"] or f"answer={row['answer_normalized']} gold={row['gold_numeric_answer']}"
-            print(f"[{i}/{len(todo)}] {row['id']} ({row['severity']}): {status} "
+            print(f"  done {i}/{len(todo)}: {row['id']} ({row['severity']}): {status} "
                   f"| tools={row['num_tool_calls']} {row['latency_s']}s", flush=True)
 
 
