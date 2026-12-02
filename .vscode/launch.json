@@ -7,7 +7,8 @@
       "request": "launch",
       "program": "${workspaceFolder}/src/main.py",
       "cwd": "${workspaceFolder}",
-      "console": "integratedTerminal"
+      "console": "integratedTerminal",
+      "python": "${workspaceFolder}/.venv/bin/python"
     },
     {
       "name": "Run current file",
@@ -15,7 +16,8 @@
       "request": "launch",
       "program": "${file}",
       "cwd": "${workspaceFolder}",
-      "console": "integratedTerminal"
+      "console": "integratedTerminal",
+      "python": "${workspaceFolder}/.venv/bin/python"
     }
   ]
 }
