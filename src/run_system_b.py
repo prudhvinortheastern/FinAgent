@@ -26,7 +26,7 @@ from pathlib import Path
 from agent_b import DEFAULT_MAX_TURNS, AgentB
 from llm_backends import DEFAULT_OLLAMA_URL, GeminiBackend, OllamaBackend
 
-DEFAULT_MODELS = {"gemini": "gemini-2.5-flash", "ollama": "qwen3:4b"}
+DEFAULT_MODELS = {"gemini": "gemini-3.5-flash-lite", "ollama": "qwen3:4b"}
 
 
 def load_dotenv(path=".env"):
@@ -55,7 +55,7 @@ def main(argv=None):
     parser.add_argument("--data", default="data/processed/experiment_data.json")
     parser.add_argument("--run-name", default="system_b")
     parser.add_argument("--backend", choices=["gemini", "ollama"], default="gemini")
-    parser.add_argument("--model", help="Default: gemini-2.5-flash (gemini) or qwen3:4b (ollama)")
+    parser.add_argument("--model", help="Default: gemini-3.5-flash-lite (gemini) or qwen3:4b (ollama)")
     parser.add_argument("--min-interval", type=float, default=4.0,
                         help="Gemini only: seconds between requests (free-tier rate limit)")
     parser.add_argument("--no-think", action="store_true",
